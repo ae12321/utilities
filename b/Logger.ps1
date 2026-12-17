@@ -1,34 +1,39 @@
-# ロガー生成
-function New-Logger {
-    param(
-        [Parameter(Mandatory)][string]$LogDir,
-        [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$RunId,  # 英数字/ハイフン/アンダースコアのみ許容
-        [ValidateSet('Debug', 'Info', 'Warn', 'Error')][string]$MinLevel = 'Info'
-    )
+﻿Set-StrictMode -Version Latest
 
-    # ログファイルパスの設定
-    $dir = New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction Stop
-    $timestamp = Get-Date -Format 'yyyyMMddHHmmss'
-    $logName = 'log_{0}_{1}.log' -f $RunId, $timestamp
-    $logPath = Join-Path $dir.FullName $logName
+class Logger {
+    [string]$Path
+    [string]$RunId
+    [ValidateSet('Debug','Info','Warn','Error')]
+    [string]$MinLevel
+    hidden [System.Text.UTF8Encoding]$Utf8 = [System.Text.UTF8Encoding]::new($false)
+    hidden [hashtable]$Levels = @{ Debug=0; Info=1; Warn=2; Error=3 }
 
-    # ログファイル初期化
-    $utf8 = [System.Text.UTF8Encoding]::new($false) #bomなし
-    [System.IO.File]::AppendAllText($logPath, '', $utf8)
-
-    # ロガー生成
-    $logger = [PSCustomObject]@{
-        Path = $logPath
-        MinLevel = $MinLevel
-        RunId = $RunId
-        Utf8 = $utf8
-        Levels = @{Debug=0; Info=1; Warn=2; Error=3}
+    Logger([string]$logDir, [string]$id, [string]$level) {
+        $this.RunId = $id
+        $this.MinLevel = $level
+        $dir = New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop
+        $name = 'log_{0}_{1}.log' -f $id, (Get-Date -Format 'yyyyMMddHHmmss')
+        $this.Path = Join-Path $dir.FullName $name
+        [System.IO.File]::AppendAllText($this.Path, '', $this.Utf8)
     }
 
-    # 共通設定
-    $logger | Add-Member -MemberType ScriptMethod -Name WriteLog -Value {
-        param($Level, $Message, $Data)
+    [void] Debug([string]$message) { $this.WriteLog('Debug', $message, $null) }
+    [void] Debug([string]$message, [object]$data) { $this.WriteLog('Debug', $message, $data) }
 
+    [void] Info([string]$message) { $this.WriteLog('Info', $message, $null) }
+    [void] Info([string]$message, [object]$data) { $this.WriteLog('Info', $message, $data) }
+
+    [void] Warn([string]$message) { $this.WriteLog('Warn', $message, $null) }
+    [void] Warn([string]$message, [object]$data) { $this.WriteLog('Warn', $message, $data) }
+
+    [void] Error([string]$message) { $this.WriteLog('Error', $message, $null) }
+    [void] Error([string]$message, [object]$data) { $this.WriteLog('Error', $message, $data) }
+
+    hidden [void] WriteLog([string]$level, [string]$message) {
+        $this.WriteLog($level, $message, $null)
+    }
+
+    hidden [void] WriteLog([string]$Level, [string]$Message, [object]$Data) {
         if ($this.Levels[$Level] -lt $this.Levels[$this.MinLevel]) {
             return
         }
@@ -55,23 +60,15 @@ function New-Logger {
             Write-Warning "ログ出力失敗: $($_.Exception.Message)"
         }
     }
-    # メソッド設置
-    $logger | Add-Member -MemberType ScriptMethod -Name Debug -Value {
-        param($Message, $Data)
-        $this.WriteLog('Debug', $Message, $Data)
-    }
-    $logger | Add-Member -MemberType ScriptMethod -Name Info -Value {
-        param($Message, $Data)
-        $this.WriteLog('Info', $Message, $Data)
-    }
-    $logger | Add-Member -MemberType ScriptMethod -Name Warn -Value {
-        param($Message, $Data)
-        $this.WriteLog('Warn', $Message, $Data)
-    }
-    $logger | Add-Member -MemberType ScriptMethod -Name Error -Value {
-        param($Message, $Data)
-        $this.WriteLog('Error', $Message, $Data)
-    }
+}
 
-    return $logger
+function New-Logger {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$LogDir,
+        [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$RunId,  # 英数字/ハイフン/アンダースコアのみ許容
+        [ValidateSet('Debug', 'Info', 'Warn', 'Error')][string]$MinLevel = 'Info'
+    )
+
+    return [Logger]::new($LogDir, $RunId, $MinLevel)
 }
