@@ -13,7 +13,7 @@ function New-Logger {
     $logPath = Join-Path $dir.FullName $logName
 
     # ログファイル初期化
-    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $utf8 = [System.Text.UTF8Encoding]::new($false) #bomなし
     [System.IO.File]::AppendAllText($logPath, '', $utf8)
 
     # ロガー生成
