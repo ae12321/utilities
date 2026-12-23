@@ -1,0 +1,381 @@
+そうです。**DataTableを採用する大きなメリットの一つが、テストのしやすさです。**
+
+実際のデータベースに接続することなく、データ加工のロジックを開発・検証できます。
+
+しかもPowerShell 5.1の標準機能だけで実現できます。
+
+# 1. 本番とテストでデータ取得元を切り替える
+
+```text
+【本番環境】                【テスト環境】
+
+ Access / SQLite          ダミーデータ生成
+       │                        │
+       ▼                        ▼
+   DataTable                 DataTable
+       │                        │
+       └───────────┬────────────┘
+                   ▼
+             データ加工処理
+                   │
+                   ▼
+              結果の出力
+```
+
+入力のDataTableの構造さえ合わせれば、データ加工処理を共通化できます。
+
+# 2. 実際にuserテーブルをメモリ上に再現する
+
+先ほど作成したAccessのuserテーブルを再現してみます。
+
+```powershell
+function New-TestUserTable {
+
+    $dt = [System.Data.DataTable]::new("user")
+
+    # カラム定義
+    $id = $dt.Columns.Add("id", [int])
+    $id.AutoIncrement = $true
+    $id.AutoIncrementSeed = 1
+    $id.AutoIncrementStep = 1
+
+    $dt.Columns.Add("name", [string]).MaxLength = 100
+    $null = $dt.Columns.Add("age", [int16])
+    $dt.Columns.Add("gender", [string]).MaxLength = 10
+    $null = $dt.Columns.Add("money", [int])
+    $null = $dt.Columns.Add("isadmin", [bool])
+
+    # 主キー
+    $dt.PrimaryKey = @($id)
+
+    # テストデータ
+    $null = $dt.Rows.Add($null, "山田太郎", 30, "男性", 100000, $true)
+    $null = $dt.Rows.Add($null, "田中花子", 25, "女性", 200000, $false)
+    $null = $dt.Rows.Add($null, "佐藤一郎", 45, "男性", 300000, $false)
+
+    $dt.AcceptChanges()
+
+    return ,$dt
+}
+```
+
+使用方法です。
+
+```powershell
+$dt = New-TestUserTable
+
+$dt | Format-Table
+```
+
+出力イメージ
+
+```text
+id name     age gender  money isadmin
+-- ----     --- ------  ----- -------
+ 1 山田太郎  30 男性   100000    True
+ 2 田中花子  25 女性   200000   False
+ 3 佐藤一郎  45 男性   300000   False
+```
+
+Accessのファイルすら必要ありません。
+
+なお、`return ,$dt` のカンマは重要です。PowerShellがDataTableを複数のDataRowに展開して返すことを防いでいます。
+
+# 3. 加工処理を関数化するとテストが簡単になる
+
+例えば、管理者の所持金を2倍にする処理を作ります。
+
+```powershell
+function Update-AdminMoney {
+    param(
+        [System.Data.DataTable]$Table
+    )
+
+    foreach ($row in $Table.Rows) {
+        if ($row.isadmin) {
+            $row.money *= 2
+        }
+    }
+}
+```
+
+### テスト時
+
+```powershell
+$dt = New-TestUserTable
+
+Update-AdminMoney -Table $dt
+
+$dt | Format-Table
+```
+
+### 本番時
+
+```powershell
+$dt = Get-DbData "SELECT * FROM [user]"
+
+Update-AdminMoney -Table $dt
+```
+
+データ取得部分を切り替えるだけです。`Get-DbData` は今後作成するDB取得用の共通関数を想定しています。
+
+# 4. 自動テストもできる
+
+外部のテストフレームワークを導入する必要もありません。
+
+```powershell
+$dt = New-TestUserTable
+
+Update-AdminMoney -Table $dt
+
+if ($dt.Rows.Find(1).money -ne 200000) {
+    throw "NG: 管理者の金額が正しくありません"
+}
+
+if ($dt.Rows.Find(2).money -ne 200000) {
+    throw "NG: 一般ユーザーの金額が変更されています"
+}
+
+if ($dt.Rows.Count -ne 3) {
+    throw "NG: 件数が変わっています"
+}
+
+Write-Host "全テスト成功" -ForegroundColor Green
+```
+
+コードを修正するたびに、同じ条件でテストできます。
+
+# 5. DataTableのさらに面白い機能
+
+## ① テーブル構造だけコピー
+
+```powershell
+$empty = $dt.Clone()
+```
+
+カラム定義や制約をコピーし、データが0件のテーブルを作成できます。
+
+0件時のテストに便利です。
+
+## ② データごとコピー
+
+```powershell
+$backup = $dt.Copy()
+```
+
+元データを残したまま、加工結果を比較できます。
+
+```powershell
+$before = $dt.Copy()
+
+Update-AdminMoney -Table $dt
+
+$before.Rows[0].money
+$dt.Rows[0].money
+```
+
+## ③ 変更を取り消す
+
+```powershell
+$dt.AcceptChanges()
+
+$dt.Rows[0].money = 999999
+
+$dt.RejectChanges()
+```
+
+最後に変更を確定した時点に戻せます。
+
+## ④ 変更前と変更後の値を保持する
+
+```powershell
+$row = $dt.Rows[0]
+
+$row.money = 999999
+
+$row["money", "Original"]
+$row["money", "Current"]
+```
+
+```text
+100000
+999999
+```
+
+変更履歴の確認にも使えます。
+
+## ⑤ 変更されたレコードだけ取り出す
+
+```powershell
+$changes = $dt.GetChanges()
+```
+
+さらに変更の種類ごとに取得できます。
+
+```powershell
+# 新規追加
+$dt.GetChanges([System.Data.DataRowState]::Added)
+
+# 更新
+$dt.GetChanges([System.Data.DataRowState]::Modified)
+
+# 削除
+$dt.GetChanges([System.Data.DataRowState]::Deleted)
+```
+
+これは将来的にDBへの差分更新を実装する場合にも便利です。
+
+## ⑥ テーブルをファイルに保存・復元できる
+
+これもテスト用途で非常に便利です。
+
+```powershell
+$dt.WriteXml(
+    "C:\temp\user.xml",
+    [System.Data.XmlWriteMode]::WriteSchema
+)
+```
+
+復元する場合は、
+
+```powershell
+$dt = [System.Data.DataTable]::new()
+
+$null = $dt.ReadXml("C:\temp\user.xml")
+```
+
+スキーマとデータをまとめて保存できます。
+
+つまり、
+
+```text
+本番DB
+   │
+   ▼
+DataTable
+   │
+   ▼
+user.xml
+   │
+   ├── 開発PC
+   ├── テストPC
+   └── 別PC
+```
+
+という運用も可能です。実データを持ち出す場合には、必要に応じて匿名化します。
+
+CSVと違って、データ型などの情報も保持できるのがメリットです。
+
+# 6. 異常系のテストも簡単
+
+実際のDBでは作りにくいデータも、メモリ上なら簡単に用意できます。
+
+| テストケース | 作成方法 |
+|---|---|
+| 0件 | `$dt.Clone()` |
+| 1件 | Rows.Add |
+| 10万件 | ループ生成 |
+| NULL | `[DBNull]::Value` |
+| 空文字 | `""` |
+| 金額が0 | `0` |
+| マイナス金額 | `-10000` |
+| 整数最大値 | `[int]::MaxValue` |
+| 日本語 | `"山田太郎"` |
+| 特殊文字 | `"O'Brien"` |
+| 主キー重複 | 同一IDを追加して例外確認 |
+| 文字数超過 | 101文字の名前を設定して例外確認 |
+
+本番DBを壊す心配もありません。
+
+# 7. 複数テーブルも再現できる（DataSet）
+
+さらに上位の機能として、**DataSet**があります。
+
+```text
+DataSet
+│
+├─ DataTable（user）
+│   ├─ id
+│   └─ name
+│
+├─ DataTable（orders）
+│   ├─ order_id
+│   ├─ user_id
+│   └─ amount
+│
+└─ DataRelation
+    └─ user.id → orders.user_id
+```
+
+```powershell
+$ds = [System.Data.DataSet]::new()
+
+$ds.Tables.Add($users)
+$ds.Tables.Add($orders)
+
+$null = $ds.Relations.Add(
+    "UserOrders",
+    $users.Columns["id"],
+    $orders.Columns["user_id"]
+)
+```
+
+親子関係も扱えます。
+
+```powershell
+$user = $users.Rows.Find(1)
+
+$user.GetChildRows("UserOrders")
+```
+
+複数テーブルを使用する業務ロジックのテストもできます。
+
+# 8. ただしDataTableにも限界がある
+
+| テスト内容 | DataTableだけで可能か |
+|---|:---:|
+| データ加工 | ◎ |
+| データ検索 | ◎ |
+| 数値計算 | ◎ |
+| 文字列加工 | ◎ |
+| データ突合 | ◎ |
+| 業務ロジック | ◎ |
+| NULL処理 | ◎ |
+| 大量データの加工性能 | ◎ |
+| SQLの構文確認 | × |
+| DB固有の型変換 | △ |
+| トランザクション | × |
+| DBのロック競合 | × |
+| 実際のDBアクセス速度 | × |
+
+DataTableはメモリ上でテーブルを再現できますが、SQLを実行できる完全なDBエンジンではありません。
+
+そのため、データ加工の単体テストと、実際のDBを使用した結合テストを分けるのが理想です。
+
+# 9. 今後の開発構成として提案したい形
+
+```text
+MyTool\
+│
+├─ Main.ps1
+│
+├─ lib\
+│   ├─ Database.ps1        DB接続・SQL実行
+│   ├─ BusinessLogic.ps1   データ加工・業務処理
+│   └─ Common.ps1          汎用関数
+│
+├─ tests\
+│   ├─ TestData.ps1        ダミーデータ生成
+│   ├─ TestLogic.ps1       単体テスト
+│   ├─ TestDatabase.ps1    DB結合テスト
+│   └─ Benchmark.ps1       速度検証
+│
+└─ data\
+    └─ Database1.accdb
+```
+
+この構成なら、将来的にAccessからSQLiteに変更した場合でも、業務ロジックとその単体テストの多くをそのまま使えます。
+
+**今回の話で、ADO.NET＋DataTableを採用する理由がさらに強くなったと思います。**
+
+特に開発PCと実行PCが異なるという条件では、AccessがインストールされていないPCでも、データ加工部分を独立して開発・テストできるメリットは大きいです。
